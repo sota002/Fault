@@ -1,0 +1,391 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>故障日報フォーム</title>
+<style>
+  :root{
+    --max-width:900px;
+    --accent:#0b74de;
+    --muted:#666;
+  }
+  body{font-family: -apple-system, "Segoe UI", Roboto, "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif; margin:0; padding:20px; background:#f7f9fc; color:#111;}
+  .wrap{max-width:var(--max-width); margin:0 auto; background:#fff; padding:20px; border-radius:10px; box-shadow:0 6px 20px rgba(20,30,40,0.06);}
+  h1{margin:0 0 12px; font-size:20px;}
+  .row{display:flex; gap:12px; align-items:center; margin-bottom:10px; flex-wrap:wrap;}
+  label{font-size:13px; color:var(--muted); min-width:120px;}
+  input[type="text"], input[type="date"], input[type="time"], input[type="number"], select, textarea{
+    flex:1; padding:8px 10px; border:1px solid #ddd; border-radius:6px; font-size:14px;
+    box-sizing:border-box;
+  }
+  textarea{min-height:72px; resize:vertical;}
+  .section{border:1px solid #eee; padding:14px; border-radius:10px; margin-bottom:16px; background:#fff;}
+  .section h2{font-size:16px; margin:0 0 10px;}
+  .controls{display:flex; gap:8px; margin-top:12px; flex-wrap:wrap;}
+  button{background:var(--accent); color:#fff; border:0; padding:10px 14px; border-radius:8px; cursor:pointer; font-weight:600;}
+  button.secondary{background:#fff; color:var(--accent); border:1px solid var(--accent);}
+  .small{font-size:13px; color:var(--muted);}
+  .card{border:1px solid #f0f0f0; padding:12px; border-radius:8px; margin-bottom:12px; background:#fbfdff;}
+  .index-badge{display:inline-block; min-width:36px; text-align:center; padding:6px 10px; border-radius:999px; background:#eef7ff; color:var(--accent); font-weight:700; margin-right:8px;}
+  .error{color:#b00020; font-size:13px;}
+  .debug{background:#fffbea; border:1px solid #ffd700; padding:10px; border-radius:6px; margin-top:10px; font-size:12px; font-family:monospace;}
+  @media (max-width:600px){
+    label{min-width:100%;}
+    .row{flex-direction:column; align-items:stretch;}
+  }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>故障日報フォーム</h1>
+
+    <form id="reportForm" action="/GenerateReportServlet" method="post" onsubmit="event.preventDefault(); onSubmit();">
+      <div class="section">
+        <h2>基本情報</h2>
+
+        <div class="row">
+          <label for="templateNum">テンプレート番号</label>
+          <input id="templateNum" name="templateNum" type="number" min="1" value="1" required />
+          <div class="small">使用するテンプレート(故障件数と同じ数を入力)</div>
+        </div>
+
+        <div class="row">
+          <label for="date">1. 今日の日付</label>
+          <input id="date" name="date" type="date" required />
+        </div>
+
+        <div class="row">
+          <label for="count">2. 故障件数 (1〜5)</label>
+          <input id="count" name="count" type="number" min="1" max="5" value="1" required />
+          <div style="min-width:140px;">
+            <select id="count_select" title="件数選択">
+              <option value="">-- 件数選択 --</option>
+              <option>1</option><option>2</option><option>3</option><option>4</option><option>5</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="row">
+          <label for="departure_time">3. 朝出発時間</label>
+          <input id="departure_time" name="departure_time" type="time" required />
+        </div>
+
+        <div class="row">
+          <label for="companions">4. 同行者</label>
+          <input id="companions" name="companions" type="text" placeholder="例: 山田 / 佐藤" />
+        </div>
+
+        <div class="small">※ 故障件数を入力/選択すると下の案件詳細欄が自動で増えます。途中で故障件数を増やすと現在の入力値が消えるので注意。</div>
+      </div>
+
+      <div id="casesArea"></div>
+
+      <div class="controls">
+        <button type="submit">PPTX を生成してダウンロード</button>
+       
+      </div>
+
+      <div id="msg" class="small" style="margin-top:10px;"></div>
+      <div id="debug" class="debug" style="display:none;"></div>
+    </form>
+  </div>
+
+<script>
+const SERVLET_URL = "/GenerateReportServlet";
+
+const faultTypeOptions = [
+  "アナログ","光所外","光宅内","PR故障","ISDN","VDSL","ADSL","IP",
+  "ビジネスホン","電話機他","局内","公衆電話","専用線"
+];
+
+const faultLocationOptions = [
+  "NTT","電話線ケーブル","光ファイバケーブル","電話引込線","保安器","成端キャビネット",
+  "屋内配線(一戸建て)","電話コンセント","屋内光ケーブル","光コンセント",
+  "回線終端装置(一戸建て)","NTT引込ケーブル(電話線・光ケーブル)","光ケーブル(VDSL)",
+  "IDF","MDF","VDSL集合装置","回線終端装置(ビル・集合住宅)",
+  "屋内配線(電話線・光ケーブル)","モジュラージャック","VDSL宅内装置",
+  "単体電話/FAX","コードレスホン",
+  "ビジネスホン・ホームテレホン/主装置","ビジネスホン・ホームテレホン/機器配線",
+  "ビジネスホン・ホームテレホン/パッケージ","ビジネスホン・ホームテレホン/モジュラージャック",
+  "ビジネスホン・ホームテレホン/コード等","ビジネスホン・ホームテレホン/電話機",
+  "ISDN/TA等","ISDN/PC端末等","ISDN/電話機等",
+  "Bフレッツ/ルータ等","Bフレッツ/同軸ケーブル","Bフレッツ/LAN配線","Bフレッツ/テレビ","Bフレッツ/PC端末等"
+];
+
+const $ = id => document.getElementById(id);
+const casesArea = $("casesArea");
+const countInput = $("count");
+const countSelect = $("count_select");
+const msgEl = $("msg");
+const debugEl = $("debug");
+
+countSelect.addEventListener("change", () => {
+  const v = countSelect.value;
+  if (v) {
+    countInput.value = v;
+    generateCases();
+  }
+});
+
+countInput.addEventListener("change", () => {
+  const v = Number(countInput.value);
+  if (isNaN(v) || v < 1) return;
+  if (v > 5) {
+    msg("故障件数は1〜5で指定してください。", true);
+    countInput.value = 5;
+  }
+  countSelect.value = String(countInput.value);
+  generateCases();
+});
+
+function createCaseCard(i){
+  const wrapper = document.createElement("div");
+  wrapper.className = "section card";
+  wrapper.dataset.index = i;
+
+  const html = `
+    <div style="display:flex; align-items:center; margin-bottom:8px;">
+      <div class="index-badge">${i}</div>
+      <div style="font-weight:700;">案件 ${i}</div>
+      <div style="margin-left:auto;">
+        <button type="button" onclick="removeCase(${i})" style="background:#fff;border:1px solid #eee;color:#888;padding:6px 8px;border-radius:6px;cursor:pointer">削除</button>
+      </div>
+    </div>
+
+    <div class="row">
+      <label>5. 故障模様</label>
+      <input type="text" name="pattern_${i}" placeholder="例: 通信途絶 / 雑音など" />
+    </div>
+
+    <div class="row">
+      <label>6. 故障内容</label>
+      <select name="fault_content_${i}">
+        <option value="">選択してください</option>
+        ${faultTypeOptions.map(o => `<option value="${o}">${o}</option>`).join("")}
+      </select>
+    </div>
+
+    <div class="row">
+      <label>7. 不良箇所</label>
+      <select name="fault_place_${i}">
+        <option value="">選択してください</option>
+        ${faultLocationOptions.map(o => `<option value="${o}">${o}</option>`).join("")}
+      </select>
+    </div>
+
+	<div class="row">
+	     <label>8. 作業時間</label>
+	     <input type="text" name="work_time_${i}" placeholder="例: 0.5,0.8,1" />
+	   </div>
+
+    <div class="row">
+      <label>9. 切り分け/修理内容</label>
+      <textarea name="isolation_repair_${i}" placeholder="例: ONU交換、配線確認など"></textarea>
+    </div>
+
+    <div class="row">
+      <label>10. 考察/反省点</label>
+      <textarea name="reflection_${i}" placeholder="例: 事前工具の準備が必要だった"></textarea>
+    </div>
+	
+
+  `;
+
+  wrapper.innerHTML = html;
+  return wrapper;
+}
+
+function generateCases(){ 
+  casesArea.innerHTML = "";
+  msg("", false);
+  let n = parseInt(countInput.value || "1", 10);
+  if (isNaN(n) || n < 1) n = 1;
+  if (n > 5) n = 5;
+  for (let i = 1; i <= n; i++){
+    const card = createCaseCard(i);
+    casesArea.appendChild(card);
+  }
+}
+
+function removeCase(i){
+  let current = parseInt(countInput.value || "1", 10);
+  if (current <= 1) return;
+  countInput.value = Math.max(1, current - 1);
+  countSelect.value = countInput.value;
+  generateCases();
+}
+
+generateCases();
+
+function validateForm(){
+  const templateNum = $("templateNum").value;
+  const date = $("date").value;
+  const count = Number($("count").value);
+  const departure = $("departure_time").value;
+
+  if (!templateNum || Number(templateNum) < 1) return "テンプレート番号を指定してください。";
+  if (!date) return "日付を入力してください。";
+  if (!departure) return "出発時間を入力してください。";
+  if (!count || count < 1 || count > 5) return "故障件数は1から5の間で指定してください。";
+
+  for (let i = 1; i <= count; i++){
+    const fc = document.querySelector(`[name=fault_content_${i}]`);
+    const fp = document.querySelector(`[name=fault_place_${i}]`);
+    if (!fc || !fp) return `案件 ${i} の入力欄が見つかりません。`;
+    if (!fc.value) return `案件 ${i}：故障内容を選択してください。`;
+    if (!fp.value) return `案件 ${i}：不良箇所を選択してください。`;
+  }
+  return "";
+}
+
+async function testConnection(){
+  msg("接続テスト中...", false);
+  debugEl.style.display = "block";
+  debugEl.textContent = "送信URL: " + SERVLET_URL + "\n";
+  
+  try {
+    const testData = new FormData();
+    testData.append("templateNum", "1");
+    testData.append("date", "2025-09-30");
+    testData.append("count", "1");
+    testData.append("departure_time", "09:00");
+    testData.append("companions", "テスト");
+    testData.append("pattern_1", "テスト故障");
+    testData.append("fault_content_1", "アナログ");
+    testData.append("fault_place_1", "NTT");
+    testData.append("work_time_1", "");
+    testData.append("isolation_repair_1", "テスト");
+    testData.append("reflection_1", "テスト");
+    testData.append("detail_1", "テスト");
+    
+    debugEl.textContent += "送信データ準備完了\n";
+    
+    const res = await fetch(SERVLET_URL, {
+      method: "POST",
+      body: testData
+    });
+    
+    debugEl.textContent += "ステータス: " + res.status + " " + res.statusText + "\n";
+    debugEl.textContent += "Content-Type: " + res.headers.get("Content-Type") + "\n";
+    
+    if (!res.ok) {
+      const text = await res.text();
+      debugEl.textContent += "エラー内容:\n" + text;
+      msg("接続テスト失敗: " + res.status, true);
+    } else {
+      msg("接続テスト成功！サーブレットは正常に動作しています。", false);
+      debugEl.textContent += "✓ サーブレットに接続できました";
+    }
+    
+  } catch (e) {
+    debugEl.textContent += "例外発生: " + e.message + "\n";
+    debugEl.textContent += "スタック: " + e.stack;
+    msg("接続エラー: " + e.message, true);
+  }
+}
+
+async function onSubmit(){
+  msg("生成中…少々お待ちください。", false);
+  debugEl.style.display = "block";
+  debugEl.textContent = "";
+  
+  const err = validateForm();
+  if (err){
+    msg(err, true);
+    return;
+  }
+
+  try{
+    const params = new URLSearchParams();
+
+    params.append("templateNum", $("templateNum").value);
+    params.append("date", $("date").value);
+    params.append("departure_time", $("departure_time").value);
+    params.append("companions", $("companions").value || "");
+    params.append("count", $("count").value || "1");
+
+    const count = Number($("count").value || 1);
+    for (let i = 1; i <= count; i++){
+      const names = [
+        `pattern_${i}`,
+        `fault_content_${i}`,
+        `fault_place_${i}`,
+        `work_time_${i}`,
+        `isolation_repair_${i}`,
+        `reflection_${i}`,
+        `detail_${i}`
+      ];
+      names.forEach(name => {
+        const el = document.querySelector(`[name=${name}]`);
+        params.append(name, el ? el.value : "");
+      });
+    }
+
+    debugEl.textContent = "送信先: " + SERVLET_URL + "\n送信中...\n";
+    debugEl.textContent += "データ形式: application/x-www-form-urlencoded\n";
+    
+    const res = await fetch(SERVLET_URL, {
+      method: "POST",
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8'
+      },
+      body: params.toString()
+    });
+
+    debugEl.textContent += "ステータス: " + res.status + "\n";
+
+    if (!res.ok){
+      const text = await res.text();
+      debugEl.textContent += "エラー内容:\n" + text;
+      throw new Error(`サーバーエラー: ${res.status} ${text}`);
+    }
+
+    const blob = await res.blob();
+    let filename = `report_${($("date").value || 'report')}.pptx`;
+    const cd = res.headers.get('Content-Disposition') || '';
+    const fnMatch = /filename\*?=(?:UTF-8'')?["']?([^;"']+)["']?/i.exec(cd);
+    if (fnMatch && fnMatch[1]) {
+      try { filename = decodeURIComponent(fnMatch[1]); } catch(e){ filename = fnMatch[1]; }
+    }
+
+    downloadBlob(blob, filename);
+    msg("生成が完了しました。ダウンロードを開始します。", false);
+    debugEl.textContent += "✓ ダウンロード開始";
+
+  } catch (e){
+    console.error(e);
+    debugEl.textContent += "\n例外: " + e.message;
+    msg("生成に失敗しました: " + (e.message || e), true);
+  }
+}
+
+function downloadBlob(blob, filename){
+  const url = window.URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.URL.revokeObjectURL(url);
+}
+
+function msg(text, isError){
+  msgEl.textContent = text || "";
+  msgEl.style.color = isError ? "#b00020" : "#333";
+}
+
+function resetForm(){
+  if (!confirm("フォームをリセットしますか？入力内容は消えます。")) return;
+  document.getElementById("reportForm").reset();
+  $("templateNum").value = "1";
+  countInput.value = 1;
+  countSelect.value = "";
+  generateCases();
+  msg("", false);
+  debugEl.style.display = "none";
+}
+</script>
+</body>
+</html>
